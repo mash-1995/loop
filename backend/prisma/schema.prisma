@@ -1,0 +1,135 @@
+// Prisma schema for Project LOOP - mirrors the entity-relationship diagram
+// in Section 07 of the project brief (Workspace, User, Feedback, Theme,
+// FeedbackTheme join table, Report). Embeddings are stored directly on
+// Feedback as a Float[] rather than a separate Embedding table, since
+// Postgres has no pgvector extension available here - see
+// services/embeddingService.js for the retrieval approach this enables.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  ANALYST
+  VIEWER
+}
+
+enum Channel {
+  support_ticket
+  app_store_review
+  nps_survey
+  sales_call_note
+  community_post
+  manual
+}
+
+enum Sentiment {
+  POS
+  NEU
+  NEG
+  UNCLASSIFIED
+}
+
+enum FeedbackStatus {
+  NEW
+  REVIEWED
+  ACTIONED
+}
+
+model Workspace {
+  id        String     @id @default(uuid())
+  name      String
+  createdAt DateTime   @default(now())
+  users     User[]
+  feedback  Feedback[]
+  themes    Theme[]
+  reports   Report[]
+}
+
+model User {
+  id           String    @id @default(uuid())
+  name         String
+  email        String    @unique
+  passwordHash String
+  role         Role      @default(ANALYST)
+  workspaceId  String
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  reports      Report[]
+  createdAt    DateTime  @default(now())
+
+  @@index([workspaceId])
+}
+
+model Theme {
+  id          String          @id @default(uuid())
+  workspaceId String
+  workspace   Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name        String
+  description String          @default("")
+  color       String          @default("#6C5CE7")
+  feedback    FeedbackTheme[]
+  createdAt   DateTime        @default(now())
+
+  @@unique([workspaceId, name])
+}
+
+model Feedback {
+  id            String          @id @default(uuid())
+  workspaceId   String
+  workspace     Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  content       String
+  channel       Channel
+  sourceRef     String          @default("")
+  customerLabel String          @default("")
+
+  sentiment               Sentiment      @default(UNCLASSIFIED)
+  sentimentScore          Float          @default(0)
+  featureArea             String         @default("")
+  classificationRationale String         @default("")
+  status                  FeedbackStatus @default(NEW)
+
+  // Lightweight hashed bag-of-words vector used for "semantic" retrieval
+  // in place of pgvector (see services/embeddingService.js).
+  embedding Float[]
+
+  themes    FeedbackTheme[]
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+
+  @@index([workspaceId, createdAt])
+  @@index([workspaceId, sentiment])
+  @@index([workspaceId, status])
+}
+
+// Join table for the many-to-many Feedback <-> Theme relationship,
+// carrying the classifier's confidence for that pairing.
+model FeedbackTheme {
+  feedbackId String
+  themeId    String
+  confidence Float    @default(0.5)
+  feedback   Feedback @relation(fields: [feedbackId], references: [id], onDelete: Cascade)
+  theme      Theme    @relation(fields: [themeId], references: [id], onDelete: Cascade)
+
+  @@id([feedbackId, themeId])
+}
+
+model Report {
+  id            String    @id @default(uuid())
+  workspaceId   String
+  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  title         String
+  periodStart   DateTime
+  periodEnd     DateTime
+  contentJson   Json
+  generatedById String
+  generatedBy   User      @relation(fields: [generatedById], references: [id])
+  createdAt     DateTime  @default(now())
+
+  @@index([workspaceId])
+}
